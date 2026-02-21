@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Heztamione Social - Connect with friends">
+    <meta name="theme-color" content="#1a1a2e">
+    <link rel="stylesheet" href="Style/heztamione_social.css">
+    <link rel="stylesheet" href="Style/text.css">
+    <title>Heztamione Social</title>
+    <script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+    <div class="container">
+        <h1>Heztamione Social</h1>
+        
+        <!-- Online Users Sidebar -->
+        <div class="online-users" id="onlineUsers" style="display: none;">
+            <h3>Online Now</h3>
+            <ul id="onlineList"></ul>
+        </div>
+        
+        <div id="user-info" class="user-info" style="display: none;">
+            <span>Welcome, <span id="username"></span>!</span>
+            <button class="logout-btn" onclick="logout()">Logout</button>
+        </div>
+        
+        <div id="auth" class="auth">
+            <h2>Login</h2>
+            <input type="text" id="loginUsername" placeholder="Username">
+            <input type="password" id="loginPassword" placeholder="Password">
+            <button onclick="login()">Login</button>
+            <h2>Register</h2>
+            <input type="text" id="regUsername" placeholder="Username *">
+            <input type="email" id="regEmail" placeholder="Email (optional)">
+            <input type="password" id="regPassword" placeholder="Password *">
+            <input type="text" id="regDisplayName" placeholder="Display Name (optional)">
+            <button onclick="register()">Register</button>
+        </div>
+        
+        <div id="post-section" class="post" style="display: none;">
+            <h2>Share Something</h2>
+            <textarea id="postContent" placeholder="What's on your mind?" rows="4"></textarea>
+            <div class="image-input-container">
+                <label for="imageInput" class="image-input-label">📷 Add Image</label>
+                <input type="file" id="imageInput" accept="image/*">
+                <img id="imagePreview" class="image-preview">
+            </div>
+            <div class="video-input-container">
+                <label for="videoInput" class="video-input-label">🎥 Add Video</label>
+                <input type="file" id="videoInput" accept="video/*">
+                <video id="videoPreview" class="video-preview" controls></video>
+            </div>
+            <button onclick="createPost()">Post</button>
+        </div>
+        
+        <!-- Video Call Button -->
+        <div class="video-call-container" id="videoCallContainer" style="display: none;">
+            <button class="video-call-btn" onclick="openVideoCall()">📹 Video Call</button>
+        </div>
+        
+        <!-- Video Call Modal -->
+        <div class="video-call-modal" id="videoCallModal">
+            <div class="video-call-header">
+                <span>Video Call</span>
+                <button class="close-modal" onclick="endCall()">✕</button>
+            </div>
+            <div class="video-grid">
+                <div class="video-box">
+                    <video id="localVideo" autoplay muted></video>
+                    <label>You</label>
+                </div>
+                <div class="video-box">
+                    <video id="remoteVideo" autoplay></video>
+                    <label>Remote User</label>
+                </div>
+            </div>
+            <div class="waiting-message" id="waitingMessage">
+                Waiting for other participants to join...
+            </div>
+            <div class="call-controls">
+                <button class="call-control-btn" id="muteBtn" onclick="toggleMute()">🎤 Mute</button>
+                <button class="call-control-btn" id="videoBtn" onclick="toggleVideo()">📷 Camera</button>
+                <button class="call-control-btn end-call" onclick="endCall()">📞 End Call</button>
+            </div>
+        </div>
+        
+        <div class="feed" id="feed"></div>
+    </div>
+
+    <script>
+        const socket = io();
+        let currentUser = null;
+        let posts = [];
+        
+        // Check for saved session
+        const savedUser = sessionStorage.getItem('currentUser');
+        if (savedUser) {
+            currentUser = savedUser;
+            checkAuth();
+            loadPosts();
+        }
+        
+        // Socket event listeners
+        socket.on('newPost', (post) => {
+            posts.unshift(post);
+            displayPosts();
+            if (currentUser && post.user !== currentUser) {
+                showNotification('New post from ' + post.user);
+            }
+        });
+        
+        socket.on('postUpdated', (updatedPost) => {
+            const index = posts.findIndex(p => p.id === updatedPost.id);
+            if (index !== -1) {
+                posts[index] = updatedPost;
+                displayPosts();
+            }
+        });
+        
+        socket.on('onlineUsers', (users) => {
+            const onlineList = document.getElementById('onlineList');
+            onlineList.innerHTML = users.map(u => `<li>${u}</li>`).join('');
+        });
+        
+        socket.on('connect', () => {
+            if (currentUser) {
+                socket.emit('userJoined', currentUser);
+            }
+        });
+        
+        // Video call socket events
+        socket.on('callUser', ({ signalData, from }) => {
+            document.getElementById('waitingMessage').textContent = `Incoming call from ${from}...`;
+            answerCall(signalData, from);
+        });
+        
+        socket.on('callAccepted', (signalData) => {
+            console.log('Call accepted');
+            document.getElementById('waitingMessage').style.display = 'none';
+        });
+        
+        function showNotification(message) {
+            if ('Notification' in window && Notification.permission === 'granted') {
+                new Notification('Heztamione Social', {
+                    body: message,
+                    icon: 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMzIiIGhlaWdodD0iMzIiIHZpZXdCb3g9IjAgMCAzMiAzMiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cGF0aCBkPSJNMjQgMjRIOFYxNGgxNnYxMHoiIGZpbGw9IiMwMDNiZmYiLz48L3N2Zz4='
+                });
+            }
+        }
+        
+        async function loadPosts() {
+            try {
+                const response = await fetch('/api/posts');
+                posts = await response.json();
+                displayPosts();
+            } catch (err) {
+                console.error('Error loading posts:', err);
+            }
+        }
+        
+        function checkAuth() {
+            if (currentUser) {
+                document.getElementById('auth').style.display = 'none';
+                document.getElementById('post-section').style.display = 'block';
+                document.getElementById('user-info').style.display = 'flex';
+                document.getElementById('videoCallContainer').style.display = 'block';
+                document.getElementById('onlineUsers').style.display = 'block';
+                document.getElementById('username').textContent = currentUser;
+                socket.emit('userJoined', currentUser);
+            } else {
+                document.getElementById('auth').style.display = 'block';
+                document.getElementById('post-section').style.display = 'none';
+                document.getElementById('user-info').style.display = 'none';
+                document.getElementById('videoCallContainer').style.display = 'none';
+                document.getElementById('onlineUsers').style.display = 'none';
+            }
+        }
+        
+        async function register() {
+            const username = document.getElementById('regUsername').value.trim();
+            const email = document.getElementById('regEmail').value.trim();
+            const password = document.getElementById('regPassword').value;
+            const displayName = document.getElementById('regDisplayName').value.trim();
+            
+            console.log('Register button clicked', { username, email, hasPassword: !!password });
+            
+            if (!username || !password) {
+                alert('Please fill in all required fields (Username, Password)');
+                return;
+            }
+            
+            try {
+                console.log('Sending registration request...');
+                const response = await fetch('/api/register', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, email, password, displayName })
+                });
+                
+                console.log('Response status:', response.status);
+                
+                if (!response.ok) {
+                    let errorMessage = 'Registration failed';
+                    try {
+                        const errorData = await response.json();
+                        errorMessage = errorData.error || errorMessage;
+                    } catch (e) {
+                        errorMessage = `Registration failed: ${response.statusText}`;
+                    }
+                    alert(errorMessage);
+                    return;
+                }
+                
+                const data = await response.json();
+                console.log('Response data:', data);
+                
+                alert('Registered successfully! Please login.');
+                document.getElementById('regUsername').value = '';
+                document.getElementById('regEmail').value = '';
+                document.getElementById('regPassword').value = '';
+                document.getElementById('regDisplayName').value = '';
+            } catch (err) {
+                console.error('Registration error:', err);
+                alert('Registration failed. Please try again. Error: ' + err.message);
+            }
+        }
+        
+        async function login() {
+            const username = document.getElementById('loginUsername').value.trim();
+            const password = document.getElementById('loginPassword').value;
+            
+            console.log('Login button clicked', { username, hasPassword: !!password });
+            
+            if (!username || !password) {
+                alert('Please fill in all fields');
+                return;
+            }
+            
+            try {
+                console.log('Sending login request...');
+                const response = await fetch('/api/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, password })
+                });
+                
+                console.log('Response status:', response.status);
+                const data = await response.json();
+                console.log('Response data:', data);
+                
+                if (response.ok) {
+                    currentUser = data.username;
+                    sessionStorage.setItem('currentUser', currentUser);
+                    checkAuth();
+                    loadPosts();
+                } else {
+                    alert('Login failed: ' + data.error);
+                }
+            } catch (err) {
+                console.error('Login error:', err);
+                alert('Login failed. Please try again. Error: ' + err.message);
+            }
+        }
+        
+        function logout() {
+            currentUser = null;
+            sessionStorage.removeItem('currentUser');
+            checkAuth();
+        }
+        
+        async function likePost(postId) {
+            if (!currentUser) {
+                alert('Please login to like posts');
+                return;
+            }
+            
+            try {
+                await fetch(`/api/posts/${postId}/like`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username: currentUser })
+                });
+            } catch (err) {
+                console.error('Error liking post:', err);
+            }
+        }
+        
+        function toggleComments(postId) {
+            const commentsDiv = document.getElementById(`comments-${postId}`);
+            commentsDiv.style.display = commentsDiv.style.display === 'none' ? 'block' : 'none';
+        }
+        
+        async function addComment(postId) {
+            if (!currentUser) {
+                alert('Please login to comment');
+                return;
+            }
+            
+            const commentInput = document.getElementById(`commentInput-${postId}`);
+            const text = commentInput.value;
+            
+            if (!text) return;
+            
+            try {
+                await fetch(`/api/posts/${postId}/comments`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user: currentUser, text })
+                });
+                commentInput.value = '';
+            } catch (err) {
+                console.error('Error adding comment:', err);
+            }
+        }
+        
+        function displayComments(postId) {
+            const post = posts.find(p => p.id === postId);
+            const commentList = document.getElementById(`commentList-${postId}`);
+            commentList.innerHTML = '';
+            
+            if (post && post.comments) {
+                post.comments.forEach(comment => {
+                    const commentDiv = document.createElement('div');
+                    commentDiv.className = 'comment';
+                    commentDiv.innerHTML = `<strong>${comment.user}:</strong> ${comment.text}`;
+                    commentList.appendChild(commentDiv);
+                });
+            }
+        }
+        
+        // Image preview handler
+        document.getElementById('imageInput').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            const preview = document.getElementById('imagePreview');
+            if (file) {
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    preview.src = e.target.result;
+                    preview.style.display = 'block';
+                };
+                reader.readAsDataURL(file);
+            } else {
+                preview.style.display = 'none';
+                preview.src = '';
+            }
+        });
+        
+        // Video preview handler
+        document.getElementById('videoInput').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            const preview = document.getElementById('videoPreview');
+            if (file) {
+                const url = URL.createObjectURL(file);
+                preview.src = url;
+                preview.style.display = 'block';
+            } else {
+                preview.style.display = 'none';
+                preview.src = '';
+            }
+        });
+        
+        async function createPost() {
+            const content = document.getElementById('postContent').value;
+            const imageInput = document.getElementById('imageInput');
+            const imagePreview = document.getElementById('imagePreview');
+            const videoInput = document.getElementById('videoInput');
+            const videoPreview = document.getElementById('videoPreview');
+            
+            if ((!content && imageInput.files.length === 0 && videoInput.files.length === 0) || !currentUser) {
+                alert('Please add some content or login');
+                return;
+            }
+            
+            let imageData = null;
+            let videoData = null;
+            
+            if (imageInput.files.length > 0) {
+                imageData = imagePreview.src;
+            }
+            
+            if (videoInput.files.length > 0) {
+                videoData = videoPreview.src;
+            }
+            
+            try {
+                const response = await fetch('/api/posts', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        user: currentUser,
+                        content: content,
+                        image: imageData,
+                        video: videoData
+                    })
+                });
+                
+                const data = await response.json();
+                if (response.ok) {
+                    document.getElementById('postContent').value = '';
+                    imageInput.value = '';
+                    imagePreview.style.display = 'none';
+                    imagePreview.src = '';
+                    videoInput.value = '';
+                    videoPreview.style.display = 'none';
+                    videoPreview.src = '';
+                }
+            } catch (err) {
+                console.error('Error creating post:', err);
+            }
+        }
+        
+        function displayPosts() {
+            const feed = document.getElementById('feed');
+            feed.innerHTML = '';
+            
+            posts.forEach((post) => {
+                const postDiv = document.createElement('div');
+                postDiv.className = 'feed-item';
+                
+                let imageHtml = '';
+                let videoHtml = '';
+                
+                if (post.image) {
+                    imageHtml = `<img src="${post.image}" class="post-image" alt="Posted image">`;
+                }
+                if (post.video) {
+                    videoHtml = `<video src="${post.video}" class="video-container" controls></video>`;
+                }
+                
+                const likeCount = post.likedBy ? post.likedBy.length : 0;
+                const commentCount = post.comments ? post.comments.length : 0;
+                const isLiked = post.likedBy && post.likedBy.includes(currentUser);
+                
+                postDiv.innerHTML = `
+                    <p><strong>${post.user}:</strong> ${post.content}</p>
+                    ${imageHtml}
+                    ${videoHtml}
+                    <div class="actions">
+                        <button onclick="likePost(${post.id})">${isLiked ? 'Unlike' : 'Like'} (${likeCount})</button>
+                        <button onclick="toggleComments(${post.id})">Comments (${commentCount})</button>
+                    </div>
+                    <div class="comments" id="comments-${post.id}" style="display: none;">
+                        <input type="text" id="commentInput-${post.id}" placeholder="Add a comment">
+                        <button onclick="addComment(${post.id})">Comment</button>
+                        <div id="commentList-${post.id}"></div>
+                    </div>
+                `;
+                
+                feed.appendChild(postDiv);
+                displayComments(post.id);
+            });
+        }
+        
+        // Video Call Functions
+        let localStream = null;
+        let isMuted = false;
+        let isVideoOff = false;
+        
+        async function openVideoCall() {
+            const modal = document.getElementById('videoCallModal');
+            modal.classList.add('active');
+            document.getElementById('waitingMessage').style.display = 'block';
+            document.getElementById('waitingMessage').textContent = 'Waiting for other participants to join...';
+            
+            try {
+                localStream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { 
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 }
+                    }, 
+                    audio: true 
+                });
+                const localVideo = document.getElementById('localVideo');
+                localVideo.srcObject = localStream;
+                
+                // Notify others about the call
+                socket.emit('callUser', { 
+                    userToCall: currentUser, 
+                    signalData: null, 
+                    from: currentUser 
+                });
+            } catch (err) {
+                console.error('Error accessing media devices:', err);
+                alert('Could not access camera/microphone. Please check permissions.');
+                endCall();
+            }
+        }
+        
+        function toggleMute() {
+            if (localStream) {
+                const audioTracks = localStream.getAudioTracks();
+                audioTracks.forEach(track => {
+                    track.enabled = !track.enabled;
+                });
+                isMuted = !isMuted;
+                document.getElementById('muteBtn').textContent = isMuted ? '🔊 Unmute' : '🎤 Mute';
+                document.getElementById('muteBtn').style.backgroundColor = isMuted ? '#e74c3c' : '';
+            }
+        }
+        
+        function toggleVideo() {
+            if (localStream) {
+                const videoTracks = localStream.getVideoTracks();
+                videoTracks.forEach(track => {
+                    track.enabled = !track.enabled;
+                });
+                isVideoOff = !isVideoOff;
+                document.getElementById('videoBtn').textContent = isVideoOff ? '📷 Camera On' : '📷 Camera';
+                document.getElementById('videoBtn').style.backgroundColor = isVideoOff ? '#e74c3c' : '';
+            }
+        }
+        
+        function endCall() {
+            if (localStream) {
+                localStream.getTracks().forEach(track => track.stop());
+                localStream = null;
+            }
+            const modal = document.getElementById('videoCallModal');
+            modal.classList.remove('active');
+            document.getElementById('localVideo').srcObject = null;
+            document.getElementById('remoteVideo').srcObject = null;
+            isMuted = false;
+            isVideoOff = false;
+            document.getElementById('muteBtn').textContent = '🎤 Mute';
+            document.getElementById('muteBtn').style.backgroundColor = '';
+            document.getElementById('videoBtn').textContent = '📷 Camera';
+            document.getElementById('videoBtn').style.backgroundColor = '';
+        }
+        
+        // Request notification permission
+        if ('Notification' in window && Notification.permission === 'default') {
+            Notification.requestPermission();
+        }
+    </script>
+</body>
+</html>
